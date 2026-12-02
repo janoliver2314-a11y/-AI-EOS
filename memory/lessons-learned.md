@@ -7531,3 +7531,27 @@ the Mac (symptom there: `install: unknown group root`, since macOS uses
 - **Solution**: Compared the two apps' download-client fields via the API (`initialState` 1 vs 0) after the qBittorrent log showed "reached the share ratio limit" only ever for Radarr torrents. Set Sonarr to Start (API PUT, backup first, `testall` valid). The user stopped the existing forced torrents once in the WebUI; leftover download copies were cleared by link count with library counts checked before and after.
 - **Preventive Rule**: When a fix touches a shared resource (a download client used by Sonarr and Radarr), verify it with a case from **every** app that uses it. In qBittorrent, check that no feeding app uses Force Start before relying on share limits.
 - **Similar Situations**: Lidarr/Readarr on the same client, priority or "forced" flags bypassing queues in other tools (Kubernetes priority classes, job schedulers), any per-item override that silently skips a global policy.
+
+### LL-0263 — A Synology third-party app (Tailscale) said "not authorized" only because the browser opened it in the same tab
+
+- **Root Cause**: DSM third-party web UIs (`/webman/3rdparty/<pkg>/index.cgi/`) authenticate API calls with DSM's SynoToken. DSM hands that token over only when it opens the app in a **new window**. The Claude in-app browser pane opens DSM app launches in the same tab, so `api/data` returned 401 "not authorized" and the page spun forever.
+- **Why It Happened**: The 401 was first blamed on the old catalog package (1.58), and a manual upgrade to 1.104.7 was done to "fix" it. The same 401 came back on the new version, which disproved that theory. The `api/auth` response (`needsSynoAuth: true`) and a test call with `X-Syno-Token` (200, `Status: NeedsLogin`) showed the real cause.
+- **Solution**: The user opened DSM in Safari/Chrome, launched Tailscale from the DSM main menu (it opens a new window) and signed in there.
+- **Preventive Rule**: When a DSM package UI returns 401 inside an embedded or automation browser, test the API with the SynoToken header before blaming the package version. Do interactive sign-ins for DSM third-party apps in a normal browser.
+- **Similar Situations**: Any DSM 3rd-party package UI (Plex, Docker UIs, community packages), web apps that pass a CSRF/session token via `window.open`/opener, embedded browsers that collapse popups into the same tab.
+
+### LL-0264 — `tailscale set --auto-update` silently does nothing on Synology; a weekly `tailscale update --yes` task does the job
+
+- **Root Cause**: Tailscale's tailnet setting "Auto-update new devices" didn't apply to a NAS that installed the DSM .spk by hand (`node:tsAutoUpdate false`). Running `tailscale set --auto-update` as root via DSM Task Scheduler also left it `false`. As far as Tailscale's client-update code goes, Synology is treated as "can update manually, can't auto-update".
+- **Why It Happened**: The first script's last line was a `grep` read-back, so Task Scheduler reported "Normal (0)" even though the line that mattered had failed. A second attempt used `synodsmnotify` to surface the output, but DSM 7 ignores raw-text notifications (it expects string keys), so nothing appeared.
+- **Solution**: A DSM Task Scheduler task as root, weekly (Sun 04:00), running only `/var/packages/Tailscale/target/bin/tailscale update --yes`. The test run gave exit 0 and Tailscale was still running and reachable afterwards.
+- **Preventive Rule**: In one-off diagnostic scripts, put the command under test **last** (or `set -e`), so the task's exit status reflects it. To read DSM Task Scheduler output, set a save folder under Task Scheduler → Settings; `synodsmnotify` is not a way to print raw text on DSM 7. Expect Tailscale on Synology to need a scheduled `tailscale update`, not auto-update.
+- **Similar Situations**: Other self-updating agents on appliances (Unraid, TrueNAS apps, QNAP) where vendor packaging blocks the built-in updater; cron/CI jobs whose final `echo`/`grep` masks an earlier failure.
+
+### LL-0265 — Synology DSM web API `set` calls reject partial updates (errors 2001 / 403)
+
+- **Root Cause**: `SYNO.Core.FileServ.SMB set` (v3) with only `smb_min_protocol=2` returned error 2001, and `SYNO.Core.Network set` (v2) with only `server_name` returned 403. Both succeeded once **every field from the matching `get`** was sent back with the one value changed, each JSON-encoded.
+- **Why It Happened**: These endpoints replace the whole config object instead of merging a partial patch. The errors don't name the missing fields.
+- **Solution**: `get` → copy all keys → `JSON.stringify` each value → change the one key → `set`, then `get` again to verify. Settings with an undocumented rule schema (Firewall profile rules) were done through the Control Panel UI instead of guessing a payload, since a bad firewall rule can lock everyone out of the NAS.
+- **Preventive Rule**: For DSM `SYNO.Core.*` settings APIs, always do a read-modify-write with the full object and verify with a fresh `get`. Use the UI for anything that can cause a lockout (firewall, network interfaces) when the payload schema isn't known.
+- **Similar Situations**: Other appliance APIs with replace-style PUTs (UniFi, pfSense/OPNsense config endpoints, *arr `PUT /api/v3/...` which also need the full resource).
