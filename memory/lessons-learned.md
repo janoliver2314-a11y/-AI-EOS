@@ -7555,3 +7555,19 @@ the Mac (symptom there: `install: unknown group root`, since macOS uses
 - **Solution**: `get` → copy all keys → `JSON.stringify` each value → change the one key → `set`, then `get` again to verify. Settings with an undocumented rule schema (Firewall profile rules) were done through the Control Panel UI instead of guessing a payload, since a bad firewall rule can lock everyone out of the NAS.
 - **Preventive Rule**: For DSM `SYNO.Core.*` settings APIs, always do a read-modify-write with the full object and verify with a fresh `get`. Use the UI for anything that can cause a lockout (firewall, network interfaces) when the payload schema isn't known.
 - **Similar Situations**: Other appliance APIs with replace-style PUTs (UniFi, pfSense/OPNsense config endpoints, *arr `PUT /api/v3/...` which also need the full resource).
+
+### LL-0266 — Self-signed appliance certificate blocks browser automation; fix the cert, not the check
+
+- **Root Cause**: The Claude browser pane refused Synology DSM on https (self-signed `Synology Inc. CA`, ERR_CERT_AUTHORITY_INVALID). Plain http :5000 loaded the shell, but every DSM script came back `ERR_BLOCKED_BY_CLIENT`, leaving a blank page.
+- **Why It Happened**: Automation browsers don't offer a "proceed anyway" path for untrusted certificates, and they block insecure subresources from non-localhost origins. The appliance only ever had its factory certificate.
+- **Solution**: Install a publicly trusted certificate for the device's tailnet name. On Synology with the Tailscale package: a root Task Scheduler task running `/var/packages/Tailscale/target/bin/tailscale configure synology-cert` (monthly, since the certs last 90 days), then **Control Panel → Security → Certificate → Settings → assign it to "DSM Desktop Service"**. Importing the cert alone does NOT make DSM serve it. Verify with `openssl s_client -connect host:5001 -servername host | openssl x509 -noout -issuer` (expect Let's Encrypt).
+- **Preventive Rule**: When a self-hosted admin UI must be driven by an agent, give it a trusted certificate (tailscale cert / ACME) before starting. Never try to bypass certificate checks. After installing a cert, always check which cert the service actually serves.
+- **Similar Situations**: Proxmox, UniFi, iDRAC/iLO, routers, any appliance web UI on a self-signed cert. Note: `tailscale configure synology-cert` is hidden on non-Synology builds (`unknown subcommand` on Linux is expected).
+
+### LL-0267 — Mesh Wi-Fi satellite between NAS and server caps LAN copies at ~10 MB/s
+
+- **Root Cause**: NFS between the EliteDesk and a new DS425+ ran at 6.8 MB/s write and 11 MB/s read, even though both NICs reported 1000 Mb/s full duplex. One box was wired to an Orbi satellite, so all traffic crossed the satellite's wireless backhaul.
+- **Why It Happened**: "Both are wired" was assumed to mean a wired path. On a mesh, a device wired to a satellite is only as fast as the satellite's backhaul.
+- **Solution**: Put the NAS and the server on the same mesh unit or a shared switch, then re-test. Diagnose with (1) link speed on both ends (`/sys/class/net/*/speed`, DSM Network Interface), (2) ping RTT (wired LAN < 0.5 ms; 2–20 ms with jitter means wireless hops), (3) a 1 GB `dd ... conv=fsync` to the mount.
+- **Preventive Rule**: Before planning a bulk data migration to a NAS, measure real throughput and RTT between the two hosts first. Ask where each box is physically plugged in on mesh networks. Storage and compute should share a switch.
+- **Similar Situations**: Backups to a NAS in another room, Plex/Jellyfin buffering from a NAS, Time Machine over a mesh, any "gigabit but slow" complaint on Orbi/Eero/Deco.
